@@ -12,6 +12,8 @@
 | `run_matrix.sh` | 부하 × 반복 전체 실행 (한 커널·한 정책 조건) |
 | `analyze.py` | `runs.csv`, `summary.csv`, 그래프 3개, go/no-go 판정 |
 | `kitti_to_rgb.py` | KITTI PNG → `.rgb` 변환 (이미 했으면 다시 안 해도 됨) |
+| `run_extra.sh` | 추가 실험 3종 한 번에: nice/FIFO 비교, 성능 저하 확인, 30 fps 재실험 |
+| `regress.sh`, `regress_summary.py` | 성능 저하 확인 (hackbench, perf bench sched) 실행·요약 |
 
 ## 준비 (측정 PC에서 한 번)
 ```bash
@@ -38,6 +40,15 @@ python3 analyze.py results
 - 오래 걸리니 `tmux new -s bench` 안에서 돌릴 것. 중간에 끊겨도 다시 실행하면 끝난 실행은 건너뜀.
 - sleep/wake형 부하: `LOAD_ARGS="--cpu 6 --pipe 3"` (이때 load 열은 `mixed`)
 - 데모: `./chain_run --out /tmp/demo --load 12 --frames 300 --live` → 프레임마다 e2e 막대 출력
+
+## 추가 실험 (패치 커널에서, 약 3시간)
+```bash
+sudo apt install -y rt-tests          # hackbench
+make && sudo -E ./run_extra.sh        # tmux 안에서. ONLY="regress" 처럼 일부만도 가능
+```
+- `--prio nice:-20 | fifo:50`: 체인 4단계에만 우선순위를 준다 (stress-ng는 그대로). `run_matrix.sh`에서는 `PRIO=`, 체인 등록을 끄려면 `CHAIN_ID=0`
+- `MIN_INTERVAL_NS=`: 실행 동안만 `kernel.sched_chain_min_interval_ns`를 바꾸고 끝나면 되돌림
+- 기존 커널로 부팅했을 때 `sudo -E ./regress.sh`를 한 번 더 돌리면 같은 CSV에 vanilla가 추가됨
 
 ## 결과 폴더 `results/<label>/load<N>_rep<R>/`
 - `frames.csv` — iface-v1 6.4 열 그대로 + 맨 뒤 추가 열 4개

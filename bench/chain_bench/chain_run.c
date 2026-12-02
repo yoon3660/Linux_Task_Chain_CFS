@@ -5,6 +5,7 @@
  *               [--frames 3000] [--period-ms 100] [--work-us 2000,1000,500]
  *               [--chain-id 1] [--lat-ns 2000000] [--rep 1]
  *               [--input synthetic|kitti] [--kitti-dir DIR] [--buf-kb 64] [--passes a,b,c] [--live]
+ *               [--prio none|nice:N|fifo:N]   (체인 4단계에만 적용, 비교 실험용. root 필요)
  *
  * 순서: 연산량 보정(부하 없이) → stress-ng 시작(같은 런처 = 같은 cgroup) → 2초 대기
  *       → 공유메모리·파이프 생성 → 4단계 fork/exec → 끝나면 stress-ng 정지 → meta.txt 등 기록
@@ -21,10 +22,13 @@
 #include <libgen.h>
 #include <limits.h>
 #include <signal.h>
+#include <sched.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+static const char *g_prio = "none";
 static const char *g_out = NULL, *g_label = "run", *g_input = "synthetic", *g_kitti = NULL, *g_load_args = NULL;
 static long g_frames = 3000, g_period_ms = 100, g_chain_id = 1, g_lat_ns = 2000000, g_rep = 1, g_load = 0;
 static long g_work_us[CHAIN_STAGES] = {0, 2000, 1000, 500};
@@ -33,6 +37,31 @@ static long g_buf_kb = 64;
 static int  g_live = 0, g_calib_only = 0;
 
 static void die(const char *m) { fprintf(stderr, "chain_run: %s (%s)\n", m, strerror(errno)); exit(1); }
+
+/* --prio: 기존 방법 비교용. 체인 4단계 프로세스에만 적용하고 stress-ng(배경 부하)는 건드리지 않는다.
+ *   none     그대로 (SCHED_OTHER, nice 0)
+ *   nice:N   setpriority(N), 예: nice:-20
+ *   fifo:N   SCHED_FIFO 우선순위 N(1~99), 예: fifo:50
+ * check_only=1이면 형식만 검사한다. */
+static int apply_prio(const char *spec, int check_only)
+{
+    if (!strcmp(spec, "none")) return 0;
+    char *end;
+    if (!strncmp(spec, "nice:", 5)) {
+        long n = strtol(spec + 5, &end, 10);
+        if (*end || n < -20 || n > 19) return -1;
+        if (check_only) return 0;
+        return setpriority(PRIO_PROCESS, 0, (int)n);
+    }
+    if (!strncmp(spec, "fifo:", 5)) {
+        long n = strtol(spec + 5, &end, 10);
+        if (*end || n < 1 || n > 99) return -1;
+        if (check_only) return 0;
+        struct sched_param sp = { .sched_priority = (int)n };
+        return sched_setscheduler(0, SCHED_FIFO, &sp);
+    }
+    return -1;
+}
 
 /* stress-ng는 자기 프로세스 그룹에 따로 둔다 (stress-ng가 끝날 때 자기 그룹 전체에 SIGALRM을 보내기 때문).
  * 대신 Ctrl+C로 런처가 끊기면 stress-ng 그룹도 같이 정리한다. */
@@ -129,6 +158,7 @@ static void usage(void)
         "                 [--frames N] [--period-ms N] [--work-us a,b,c] [--passes a,b,c]\n"
         "                 [--chain-id N (0=등록 안 함)] [--lat-ns N]\n"
         "                 [--input synthetic|kitti] [--kitti-dir DIR] [--buf-kb N] [--live]\n"
+        "                 [--prio none|nice:N|fifo:N]\n"
         "       chain_run --calibrate-only [--input ...] [--work-us a,b,c]   (passes만 출력)\n");
     exit(2);
 }
@@ -152,12 +182,15 @@ int main(int argc, char **argv)
         else if (OPT("--input")) g_input = v;
         else if (OPT("--kitti-dir")) g_kitti = v;
         else if (OPT("--buf-kb")) g_buf_kb = atol(v);
+        else if (OPT("--prio")) g_prio = v;
         else if (!strcmp(a, "--live")) g_live = 1;
         else if (!strcmp(a, "--calibrate-only")) g_calib_only = 1;
         else usage();
 #undef OPT
     }
     if (!g_out && !g_calib_only) usage();
+    if (apply_prio(g_prio, 1)) { fprintf(stderr, "bad --prio '%s' (none | nice:-20..19 | fifo:1..99)\n", g_prio); return 2; }
+    if (strcmp(g_prio, "none") && geteuid() != 0) { fprintf(stderr, "--prio %s needs root (sudo)\n", g_prio); return 2; }
     int kitti = !strcmp(g_input, "kitti");
     if (kitti && !g_kitti) { fprintf(stderr, "--kitti-dir required\n"); return 2; }
 
@@ -265,6 +298,10 @@ skip_mkdir:;
             if (s == 0 && kitti) { av[k++] = "--input-dir"; av[k++] = g_kitti; }
             if (s == CHAIN_STAGES - 1 && g_live) av[k++] = "--live";
             av[k] = NULL;
+            if (apply_prio(g_prio, 0)) {
+                fprintf(stderr, "chain_run: --prio %s failed for %s: %s\n", g_prio, STAGE_ROLE[s], strerror(errno));
+                _exit(5);
+            }
             execv(stage_bin, (char *const *)av);
             _exit(127);
         }
@@ -332,6 +369,7 @@ skip_mkdir:;
     fprintf(m, "frames=%ld\nperiod_ms=%ld\n", g_frames, g_period_ms);
     fprintf(m, "work_us=%ld,%ld,%ld\npasses=%ld,%ld,%ld\n", g_work_us[1], g_work_us[2], g_work_us[3], g_passes[1], g_passes[2], g_passes[3]);
     fprintf(m, "chain_id=%ld\nlat_ns=%ld\n", g_chain_id, g_lat_ns);
+    fprintf(m, "prio=%s\n", g_prio);
     fprintf(m, "autogroup=%s\n", autog);
     fprintf(m, "chain_kernel=%s\n", access(SYSCTL_CHAIN_POLICY, F_OK) == 0 ? "yes" : "no");
     fprintf(m, "nproc=%ld\n", sysconf(_SC_NPROCESSORS_ONLN));

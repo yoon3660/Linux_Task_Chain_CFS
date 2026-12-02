@@ -13,6 +13,9 @@
 #   INPUT=synthetic | kitti      KITTI_DIR=~/data/kitti/rgb_0009
 #   POLICY=                      비우면 sysctl을 건드리지 않음. 0~3이면 kernel.sched_chain_policy 설정
 #   LAT_NS=4000000               체인 지연 목표 (확정안 기본 2ms는 wakeup_gran ~3ms보다 작아서 4ms 권장)
+#   MIN_INTERVAL_NS=             비우면 그대로. 값을 주면 kernel.sched_chain_min_interval_ns를 바꾸고 끝나면 원래 값으로 되돌림
+#   CHAIN_ID=1                   0이면 체인 등록 안 함 (nice/FIFO 비교 실험용)
+#   PRIO=none                    체인 4단계에만 적용: none | nice:-20 | fifo:50
 #   OUT=results
 #
 # passes(연산량)는 results/passes_<input>.txt 에 한 번 저장해 두고 모든 커널·조건에서 같은 값을 쓴다.
@@ -33,6 +36,9 @@ INPUT=${INPUT:-synthetic}
 KITTI_DIR=${KITTI_DIR:-$UHOME/data/kitti/rgb_0009}
 POLICY=${POLICY:-}
 LAT_NS=${LAT_NS:-4000000}
+MIN_INTERVAL_NS=${MIN_INTERVAL_NS:-}
+CHAIN_ID=${CHAIN_ID:-1}
+PRIO=${PRIO:-none}
 OUT=${OUT:-results}
 
 [ -x ./chain_run ] || make
@@ -61,6 +67,14 @@ if [ -n "$POLICY" ]; then
   fi
 fi
 
+MI=/proc/sys/kernel/sched_chain_min_interval_ns
+if [ -n "$MIN_INTERVAL_NS" ]; then
+  [ -e "$MI" ] || { echo "MIN_INTERVAL_NS를 줬는데 이 커널엔 $MI 가 없음" >&2; exit 1; }
+  OLD_MI=$(cat "$MI")
+  trap 'echo "$OLD_MI" > "$MI"; echo "min_interval_ns 되돌림: $OLD_MI"' EXIT
+  echo "$MIN_INTERVAL_NS" > "$MI"
+fi
+
 # ---- 연산량: 한 번 보정해서 고정 ----
 PF="$OUT/passes_${INPUT}_${WORK_US//,/-}.txt"
 if [ ! -s "$PF" ]; then
@@ -68,7 +82,8 @@ if [ ! -s "$PF" ]; then
   ./chain_run --calibrate-only "${IN_ARGS[@]}" --work-us "$WORK_US" > "$PF"
 fi
 PASSES=$(cat "$PF")
-echo "LABEL=$LABEL kernel=$(uname -r) policy=$(cat /proc/sys/kernel/sched_chain_policy 2>/dev/null || echo n/a) passes=$PASSES"
+echo "LABEL=$LABEL kernel=$(uname -r) policy=$(cat /proc/sys/kernel/sched_chain_policy 2>/dev/null || echo n/a)" \
+     "min_interval=$(cat $MI 2>/dev/null || echo n/a) lat=$LAT_NS chain_id=$CHAIN_ID prio=$PRIO passes=$PASSES"
 
 if [ -n "$LOAD_ARGS" ]; then LOADS="mixed"; fi
 GIT_REV=$(git -C "${KSRC:-$UHOME/kernel/linux-6.1}" rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -88,7 +103,7 @@ for rep in $(seq 1 "$REPS"); do
     echo "== $rid =="
     ./chain_run --out "$rid" --label "$LABEL" "${LA[@]}" --rep "$rep" \
       --frames "$FRAMES" --period-ms "$PERIOD_MS" --work-us "$WORK_US" --passes "$PASSES" \
-      --lat-ns "$LAT_NS" "${IN_ARGS[@]}" || echo "!! $rid 실패 (meta.txt의 exit_ok=0)"
+      --lat-ns "$LAT_NS" --chain-id "$CHAIN_ID" --prio "$PRIO" "${IN_ARGS[@]}" || echo "!! $rid 실패 (meta.txt의 exit_ok=0)"
     sleep 3
   done
 done

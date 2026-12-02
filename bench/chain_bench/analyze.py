@@ -48,6 +48,8 @@ def one_run(d, warmup):
     row = dict(run=os.path.relpath(d), label=meta.get("label", "?"), load=meta.get("load", "?"),
                rep=int(meta.get("rep", 0)), kernel=meta.get("kernel"), policy=meta.get("policy"),
                chain_kernel=meta.get("chain_kernel", "?"), governor=meta.get("governor"),
+               prio=meta.get("prio", "none"), chain_id=meta.get("chain_id"), lat_ns=meta.get("lat_ns"),
+               min_interval_ns=meta.get("min_interval_ns"), period_ms=meta.get("period_ms"),
                exit_ok=meta.get("exit_ok", "?"), frames=len(fr))
     e2e = ms(fr["e2e_ns"])
     row.update(e2e_p50=e2e.quantile(.5), e2e_p99=e2e.quantile(.99), e2e_max=e2e.max(), e2e_mean=e2e.mean())

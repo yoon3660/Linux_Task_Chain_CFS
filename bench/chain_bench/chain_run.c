@@ -68,7 +68,7 @@ static int apply_prio(const char *spec, int check_only)
 static pid_t g_stress = -1;
 static void on_sig(int sig)
 {
-    if (g_stress > 0) kill(-g_stress, SIGINT);
+    if (g_stress > 0) { kill(-g_stress, SIGINT); usleep(500000); kill(-g_stress, SIGKILL); }
     signal(sig, SIG_DFL);
     raise(sig);
 }
@@ -330,8 +330,11 @@ skip_mkdir:;
                                 after[i].rd - before[j].rd, after[i].sw - before[j].sw);
             fclose(f);
         }
-        kill(stress, SIGINT);
+        /* 프로세스 그룹 전체에 보낸다: 부모만 죽이면 일꾼(stress-ng-cpu)이 남는 경우가 있었다 (12/3). */
+        kill(-stress, SIGINT);
         int st; waitpid(stress, &st, 0);
+        for (int i = 0; i < 50 && kill(-stress, 0) == 0; i++) usleep(100000);   /* 최대 5초 대기 */
+        if (kill(-stress, 0) == 0) { fprintf(stderr, "chain_run: stress-ng group still alive, SIGKILL\n"); kill(-stress, SIGKILL); }
         g_stress = -1;
     }
 

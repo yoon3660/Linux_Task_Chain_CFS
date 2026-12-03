@@ -53,7 +53,13 @@ done
 # 끝나거나 끊기면 정책·간격을 기본값으로
 trap 'sysctl -q -w kernel.sched_chain_policy=0 kernel.sched_chain_min_interval_ns=50000000; echo "[정리] policy=0, min_interval=50ms"' EXIT
 
-step() { echo; echo "################ $(date '+%m-%d %H:%M')  $*"; }
+# 단계마다 남은 stress-ng가 없는지 확인한다 (12/3: 일꾼이 살아남아 17시간 돌며 뒤 결과를 오염시킨 적 있음)
+step() {
+  if pgrep -x stress-ng >/dev/null || pgrep -f '^stress-ng' >/dev/null; then
+    echo "[정리] 남아 있던 stress-ng 종료: $(pgrep -fc stress-ng)개"; pkill -INT -f '^stress-ng'; sleep 3; pkill -KILL -f '^stress-ng' 2>/dev/null || true
+  fi
+  echo; echo "################ $(date '+%m-%d %H:%M')  $*  (부하: $(pgrep -fc stress-ng || echo 0)개 stress-ng, 1분 부하 $(cut -d' ' -f1 /proc/loadavg))"
+}
 s10=(PERIOD_MS="$P10" WORK_US="$W10" LAT_NS="$L10")
 s30=(PERIOD_MS="$P30" WORK_US="$W30" LAT_NS="$L30")
 
@@ -90,6 +96,7 @@ for s in $ONLY; do
 done
 
 step "분석"
+echo "stress-ng 남은 것: $(pgrep -fc stress-ng || echo 0)개 (0이어야 정상)"
 [ -n "${SUDO_USER:-}" ] && chown -R "$SUDO_USER": "$OUT"
 sudo -u "${SUDO_USER:-root}" python3 analyze.py "$OUT" > "$OUT/analyze_extra.log" 2>&1 || echo "analyze.py 실패: $OUT/analyze_extra.log"
 python3 - "$OUT/summary.csv" <<'EOF'

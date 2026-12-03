@@ -10,6 +10,7 @@
 #             p1_30_int10       크레딧 4 ms (간격만 바꿈 → 원인 1 확인)
 #             p1_30_int10_lat10 크레딧 10 ms (간격 + 크레딧 크기 → 원인 3까지)
 #   cmp30   기존 방법 비교 30fps: nice -20 / SCHED_FIFO 50                               약 35분
+#   tune30v2  같은 체인 보호 수정(credit_skip_chain) 커널에서 tune30 재실행 → p1_30_int10_v2, p1_30_int10_lat10_v2
 #
 # 환경 변수: ONLY="cmp10 regress tune30 cmp30" (일부만), OUT=results_main, REPS=5, FRAMES=3000, KITTI_DIR=
 # 체인 주기·연산량·크레딧 크기는 기존 본 측정(p1_10, p1_30)의 meta.txt에서 그대로 읽어 같은 조건을 맞춘다.
@@ -71,6 +72,14 @@ for s in $ONLY; do
       env "${s30[@]}" POLICY=1 MIN_INTERVAL_NS=10000000 ./run_matrix.sh p1_30_int10
       step "30fps 재실험: 간격 10ms, 크레딧 10ms"
       env "${s30[@]}" POLICY=1 MIN_INTERVAL_NS=10000000 LAT_NS=10000000 ./run_matrix.sh p1_30_int10_lat10 ;;
+    tune30v2)
+      grep -q credit_skip_chain /proc/sched_chain_stats || { echo "이 커널엔 같은 체인 보호 수정이 없음 (credit_skip_chain 열 없음)" >&2; exit 1; }
+      step "30fps 재실험 v2 (같은 체인 보호): 간격 10ms, 크레딧 4ms"
+      env "${s30[@]}" POLICY=1 MIN_INTERVAL_NS=10000000 ./run_matrix.sh p1_30_int10_v2
+      step "30fps 재실험 v2 (같은 체인 보호): 간격 10ms, 크레딧 10ms"
+      env "${s30[@]}" POLICY=1 MIN_INTERVAL_NS=10000000 LAT_NS=10000000 ./run_matrix.sh p1_30_int10_lat10_v2
+      step "10fps 확인: 수정 커널 정책 1, N=12 (효과가 유지되는지)"
+      env "${s10[@]}" POLICY=1 LOADS="12" ./run_matrix.sh p1_10_v2 ;;
     cmp30)
       step "기존 방법 비교 30fps: nice -20"
       env "${s30[@]}" POLICY=0 CHAIN_ID=0 PRIO=nice:-20 ./run_matrix.sh nice_30
@@ -86,10 +95,10 @@ sudo -u "${SUDO_USER:-root}" python3 analyze.py "$OUT" > "$OUT/analyze_extra.log
 python3 - "$OUT/summary.csv" <<'EOF'
 import sys, pandas as pd
 s = pd.read_csv(sys.argv[1], dtype={"load": str})
-want = ["base10","p1_10","p3_10","nice_10","fifo_10","base30","p1_30","p1_30_int10","p1_30_int10_lat10","nice_30","fifo_30"]
+want = ["base10","p1_10","p1_10_v2","p3_10","nice_10","fifo_10","base30","p1_30","p1_30_int10_v2","p1_30_int10_lat10_v2","nice_30","fifo_30"]
 s = s[s.label.isin(want) & s.load.isin(["12","18"])]
 s["_o"] = s.label.map({k:i for i,k in enumerate(want)})
-cols = ["label","load","reps","e2e_p50","e2e_p99","e2e_max","bg_cpu_s_per_s","bg_rd_ms_per_task","cs_credit_issued","cs_credit_preempt"]
+cols = ["label","load","reps","e2e_p50","e2e_p99","e2e_max","bg_cpu_s_per_s","bg_rd_ms_per_task","cs_credit_issued","cs_credit_preempt","cs_credit_skip_chain"]
 print(s.sort_values(["_o","load"])[[c for c in cols if c in s]].to_string(index=False, float_format=lambda v: f"{v:.2f}"))
 EOF
 echo "끝. 결과: $OUT/summary.csv, results_regress/regress_summary.txt"

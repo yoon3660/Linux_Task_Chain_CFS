@@ -30,7 +30,7 @@
 #define STATS_PATH	"/proc/sched_chain_stats"
 #define STATS_HEADER \
 	"cpu credit_issued credit_preempt credit_consumed credit_expired " \
-	"credit_skip_cgroup b_cond b_applied b_base_same"
+	"credit_skip_cgroup b_cond b_applied b_base_same credit_skip_chain"
 
 static int n_pass, n_fail, n_skip;
 
@@ -270,7 +270,7 @@ static void test_stats(void)
 			header_ok = !strcmp(line, STATS_HEADER);
 			continue;
 		}
-		if (sscanf(line, "%d %llu %llu %llu %llu %llu %llu %llu %llu", &cpu,
+		if (sscanf(line, "%d %llu %llu %llu %llu %llu %llu %llu %llu", &cpu,	/* 9번째 열(credit_skip_chain)은 있어도 되고 없어도 됨 */
 			   &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) != 9)
 			cols_ok = 0;
 	}

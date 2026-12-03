@@ -8,7 +8,7 @@
 # 체인으로 등록된 태스크가 하나도 없으므로, 여기서 보이는 차이는 "검사 코드가 추가된 비용"이다.
 #
 # 환경 변수 (기본값):
-#   REPS=10  POLICIES="0 3"  OUT=results_regress  KSRC=/srv/chain/linux
+#   REG_REPS=10  POLICIES="0 3"  REG_OUT=results_regress  KSRC=/srv/chain/linux
 #   PERF=    비우면 시스템 perf → $KSRC/tools/perf/perf 순으로 찾고, 없으면 사용자 권한으로 빌드 시도
 #
 # 벤치 (모두 "끝날 때까지 걸린 시간(s)", 작을수록 좋음):
@@ -22,9 +22,9 @@ cd "$(dirname "$0")"
 
 [ "$(id -u)" = 0 ] || { echo "sudo -E ./regress.sh 로 실행 (sysctl 변경에 root 필요)" >&2; exit 1; }
 RUSER=${SUDO_USER:-$(id -un)}
-REPS=${REPS:-10}
+REPS=${REG_REPS:-10}   # run_extra가 내보내는 REPS(=5)와 분리
 POLICIES=${POLICIES:-"0 3"}
-OUT=${OUT:-results_regress}
+OUT=${REG_OUT:-results_regress}   # OUT은 run_extra가 체인 결과 폴더로 쓰므로 따로 받는다
 KSRC=${KSRC:-/srv/chain/linux}
 PERF=${PERF:-}
 POL=/proc/sys/kernel/sched_chain_policy

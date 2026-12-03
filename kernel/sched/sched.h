@@ -2470,6 +2470,7 @@ struct sched_chain_stats {
 	u64 b_cond;
 	u64 b_applied;
 	u64 b_base_same;	/* b_cond cases where plain CFS chose the waker CPU */
+	u64 credit_skip_chain;	/* credit not used: curr is a stage of the same chain */
 };
 DECLARE_PER_CPU(struct sched_chain_stats, sched_chain_stats);
 

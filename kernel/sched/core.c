@@ -8166,16 +8166,17 @@ static int sched_chain_stats_show(struct seq_file *m, void *v)
 	int cpu;
 
 	seq_puts(m, "cpu credit_issued credit_preempt credit_consumed "
-		    "credit_expired credit_skip_cgroup b_cond b_applied b_base_same\n");
+		    "credit_expired credit_skip_cgroup b_cond b_applied b_base_same "
+		    "credit_skip_chain\n");
 
 	for_each_online_cpu(cpu) {
 		struct sched_chain_stats *s = &per_cpu(sched_chain_stats, cpu);
 
-		seq_printf(m, "%d %llu %llu %llu %llu %llu %llu %llu %llu\n", cpu,
+		seq_printf(m, "%d %llu %llu %llu %llu %llu %llu %llu %llu %llu\n", cpu,
 			   s->credit_issued, s->credit_preempt,
 			   s->credit_consumed, s->credit_expired,
 			   s->credit_skip_cgroup, s->b_cond, s->b_applied,
-			   s->b_base_same);
+			   s->b_base_same, s->credit_skip_chain);
 	}
 	return 0;
 }

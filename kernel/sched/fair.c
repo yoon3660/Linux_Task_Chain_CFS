@@ -7855,9 +7855,16 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 	 * Task chain policy A: use the credit only when, after
 	 * find_matching_se(), both entities are still the tasks themselves,
 	 * i.e. p and curr sit on the same cfs_rq (same task group).
+	 *
+	 * Never use it against another stage of the same chain: the credit
+	 * exists to get the chain past unrelated tasks, and letting a
+	 * successor preempt its own predecessor mid-frame only reorders the
+	 * chain's work and, with credits every frame, stalls the pipeline.
 	 */
 	if (unlikely(READ_ONCE(p->chain_credit_ns)) && chain_policy_a()) {
-		if (pse == &p->se && se == &curr->se)
+		if (READ_ONCE(curr->chain_id) == READ_ONCE(p->chain_id))
+			chain_stat_inc(credit_skip_chain);
+		else if (pse == &p->se && se == &curr->se)
 			credit_v = chain_credit_v(pse);
 		else
 			chain_stat_inc(credit_skip_cgroup);

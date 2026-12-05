@@ -7856,13 +7856,17 @@ static void check_preempt_wakeup(struct rq *rq, struct task_struct *p, int wake_
 	 * find_matching_se(), both entities are still the tasks themselves,
 	 * i.e. p and curr sit on the same cfs_rq (same task group).
 	 *
-	 * Never use it against another stage of the same chain: the credit
-	 * exists to get the chain past unrelated tasks, and letting a
-	 * successor preempt its own predecessor mid-frame only reorders the
-	 * chain's work and, with credits every frame, stalls the pipeline.
+	 * The credit may be used against the predecessor stage, which is
+	 * normally the waker and about to block: what matters there is that
+	 * the successor becomes the next buddy, so it runs right after the
+	 * waker instead of waiting behind unrelated tasks (12/5 measurement:
+	 * blocking this removed policy A's whole effect at 10 fps). It is not
+	 * used against any other stage of the same chain, so a successor never
+	 * cuts into a later stage's or an earlier frame's work.
 	 */
 	if (unlikely(READ_ONCE(p->chain_credit_ns)) && chain_policy_a()) {
-		if (READ_ONCE(curr->chain_id) == READ_ONCE(p->chain_id))
+		if (READ_ONCE(curr->chain_id) == READ_ONCE(p->chain_id) &&
+		    READ_ONCE(curr->chain_stage) + 1 != READ_ONCE(p->chain_stage))
 			chain_stat_inc(credit_skip_chain);
 		else if (pse == &p->se && se == &curr->se)
 			credit_v = chain_credit_v(pse);

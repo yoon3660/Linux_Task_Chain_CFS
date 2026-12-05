@@ -86,6 +86,19 @@ for s in $ONLY; do
       env "${s30[@]}" POLICY=1 MIN_INTERVAL_NS=10000000 LAT_NS=10000000 ./run_matrix.sh p1_30_int10_lat10_v2
       step "10fps 확인: 수정 커널 정책 1, N=12 (효과가 유지되는지)"
       env "${s10[@]}" POLICY=1 LOADS="12" ./run_matrix.sh p1_10_v2 ;;
+    tune30v3)
+      grep -q credit_skip_chain /proc/sched_chain_stats || { echo "credit_skip_chain 열 없음: 수정 커널 아님" >&2; exit 1; }
+      step "10fps 확인: 수정 커널 v3 정책 1, N=12 (효과가 돌아왔는지)"
+      env "${s10[@]}" POLICY=1 LOADS="12" ./run_matrix.sh p1_10_v3
+      step "30fps 재실험 v3: 간격 10ms, 크레딧 4ms"
+      env "${s30[@]}" POLICY=1 MIN_INTERVAL_NS=10000000 ./run_matrix.sh p1_30_int10_v3
+      step "30fps 재실험 v3: 간격 10ms, 크레딧 10ms"
+      env "${s30[@]}" POLICY=1 MIN_INTERVAL_NS=10000000 LAT_NS=10000000 ./run_matrix.sh p1_30_int10_lat10_v3 ;;
+    cmp30fresh)
+      step "기존 방법 비교 30fps 다시 (12/3 결과는 숨은 부하로 오염 → 지우고 재측정)"
+      rm -rf "$OUT/nice_30" "$OUT/fifo_30"
+      env "${s30[@]}" POLICY=0 CHAIN_ID=0 PRIO=nice:-20 ./run_matrix.sh nice_30
+      env "${s30[@]}" POLICY=0 CHAIN_ID=0 PRIO=fifo:50 ./run_matrix.sh fifo_30 ;;
     cmp30)
       step "기존 방법 비교 30fps: nice -20"
       env "${s30[@]}" POLICY=0 CHAIN_ID=0 PRIO=nice:-20 ./run_matrix.sh nice_30
@@ -102,7 +115,7 @@ sudo -u "${SUDO_USER:-root}" python3 analyze.py "$OUT" > "$OUT/analyze_extra.log
 python3 - "$OUT/summary.csv" <<'EOF'
 import sys, pandas as pd
 s = pd.read_csv(sys.argv[1], dtype={"load": str})
-want = ["base10","p1_10","p1_10_v2","p3_10","nice_10","fifo_10","base30","p1_30","p1_30_int10_v2","p1_30_int10_lat10_v2","nice_30","fifo_30"]
+want = ["base10","p1_10","p1_10_v3","p3_10","nice_10","fifo_10","base30","p1_30","p1_30_int10_v3","p1_30_int10_lat10_v3","nice_30","fifo_30"]
 s = s[s.label.isin(want) & s.load.isin(["12","18"])]
 s["_o"] = s.label.map({k:i for i,k in enumerate(want)})
 cols = ["label","load","reps","e2e_p50","e2e_p99","e2e_max","bg_cpu_s_per_s","bg_rd_ms_per_task","cs_credit_issued","cs_credit_preempt","cs_credit_skip_chain"]

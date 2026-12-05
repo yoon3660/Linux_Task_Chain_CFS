@@ -287,7 +287,7 @@ load_cgroup=<stress-ng의 /proc/<pid>/cgroup>
 |---|---|---|---|
 | `pick_next_entity()` | 수정하지 않음 | next buddy가 크레딧을 갖고 있으면 leftmost보다 `wakeup_gran + 크레딧`까지 뒤에 있어도 선택 | 선점 요청이 성공해도 다음 선택에서 다른 수면 보너스 태스크가 골라지면 체인은 여전히 기다림. 크레딧은 1회성이고 발급 간격 하한이 있어 추가로 앞설 수 있는 폭은 한 번에 최대 `lat_ns` |
 | `/proc/sched_chain_stats` | 열 7개 | 맨 뒤에 `b_base_same` 추가 (8개) | 정책 B를 끈 상태에서 조건을 만족한 wakeup 중 순정 CFS가 이미 waker CPU를 고른 횟수. B의 효과는 이 기준 비율과 비교해야 함 |
-| 정책 A 선점 판정 | 크레딧이 있으면 curr가 누구든 선점 | curr가 같은 체인의 단계면 크레딧을 쓰지 않음 (`credit_skip_chain` 열, 9개째) | 크레딧 간격을 체인 주기보다 짧게 하면 후속 단계가 앞 단계를 작업 도중 밀어내 30 fps 파이프라인이 무너짐(링 오버런). 12/3 측정으로 확인 |
+| 정책 A 선점 판정 | 크레딧이 있으면 curr가 누구든 선점 | curr가 같은 체인이면서 바로 앞 단계가 아니면 크레딧을 쓰지 않음 (`credit_skip_chain` 열, 9개째) | 바로 앞 단계(= 깨운 쪽)에 대해서는 써야 함: 12/5 측정에서 이것까지 막자 10 fps 효과가 사라짐(p99 3.95→13.2 ms, 크레딧 95%가 skip). 같은 체인의 다른 단계는 보호 |
 | `chain_stat_inc()` | `(cpu, field)` | `(field)`, 항상 실행 중인 CPU에 `this_cpu_inc` | 다른 CPU의 카운터를 올리면 갱신이 유실될 수 있음. 읽을 때는 모든 CPU의 합을 씀 |
 | `sched_set_chain()` 락 | `pi_lock` | `task_rq_lock()` (pi_lock + rq lock) | 크레딧 필드가 wakeup 경로(pi_lock)와 pick 경로(rq lock) 양쪽에서 바뀜 |
 | 헬퍼 | `task_is_chain_successor(waker, wakee)` | + `task_is_chain_successor_current(wakee)` = `in_task()` 검사 포함 | 인터럽트에서 깨우면 `current`는 우연히 돌던 태스크 |

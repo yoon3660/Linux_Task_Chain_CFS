@@ -39,7 +39,8 @@ python3 analyze.py results
 ```
 - 오래 걸리니 `tmux new -s bench` 안에서 돌릴 것. 중간에 끊겨도 다시 실행하면 끝난 실행은 건너뜀.
 - sleep/wake형 부하: `LOAD_ARGS="--cpu 6 --pipe 3"` (이때 load 열은 `mixed`)
-- 데모: `./chain_run --out /tmp/demo --load 12 --frames 300 --live` → 프레임마다 e2e 막대 출력
+- 데모: `sudo -E ./demo.sh` → 정책 0→1→0 으로 바꾸며 프레임마다 e2e 막대 출력 (3분), 끝나면 구간별 p99 요약
+- 트레이스 데모: `sudo -E ./demo_ftrace.sh` → ftrace로 정책 0/1의 "깨어남 → CPU 획득" 간격 비교 (1분)
 
 ## 추가 실험 (패치 커널에서, 약 3시간)
 ```bash

@@ -4,7 +4,9 @@
  *   ./chain_run --out results/<run_id> [--label policyA] [--load 12 | --load-args "--cpu 4 --io 2"]
  *               [--frames 3000] [--period-ms 100] [--work-us 2000,1000,500]
  *               [--chain-id 1] [--lat-ns 2000000] [--rep 1]
- *               [--input synthetic|kitti] [--kitti-dir DIR] [--buf-kb 64] [--passes a,b,c] [--live]
+ *               [--input synthetic|kitti|png] [--kitti-dir DIR] [--buf-kb 64] [--passes a,b,c,...] [--live]
+ *               [--stages N]   체인 단계 수 2~8 (기본 4). --work-us/--passes는 단계 1..N-1 순서, 모자라면 마지막 값 반복
+ *                              (png: DIR = 2011_09_26_drive_0009_sync 폴더. 페이로드 크기는 첫 PNG에서 읽음)
  *               [--prio none|nice:N|fifo:N]   (체인 4단계에만 적용, 비교 실험용. root 필요)
  *
  * 순서: 연산량 보정(부하 없이) → stress-ng 시작(같은 런처 = 같은 cgroup) → 2초 대기
@@ -31,10 +33,35 @@
 static const char *g_prio = "none";
 static const char *g_out = NULL, *g_label = "run", *g_input = "synthetic", *g_kitti = NULL, *g_load_args = NULL;
 static long g_frames = 3000, g_period_ms = 100, g_chain_id = 1, g_lat_ns = 2000000, g_rep = 1, g_load = 0;
-static long g_work_us[CHAIN_STAGES] = {0, 2000, 1000, 500};
-static long g_passes[CHAIN_STAGES] = {0, -1, -1, -1};
+static long g_work_us[CHAIN_STAGES_MAX] = {0, 2000, 1000, 500, 500, 500, 500, 500};
+static long g_passes[CHAIN_STAGES_MAX] = {0, -1, -1, -1, -1, -1, -1, -1};
 static long g_buf_kb = 64;
-static int  g_live = 0, g_calib_only = 0;
+static int  g_live = 0, g_calib_only = 0, g_stages = CHAIN_STAGES;
+
+/* "a,b,c" → arr[1..]; 모자라면 마지막 값으로 채움. 돌려주는 값 = 읽은 개수 */
+static int parse_list(const char *v, long *arr)
+{
+    int n = 0; long last = 0; char *end;
+    while (*v && n < CHAIN_STAGES_MAX - 1) {
+        last = strtol(v, &end, 10); if (end == v) break;
+        arr[1 + n++] = last; v = end; if (*v == ',') v++;
+    }
+    for (int i = 1 + n; i < CHAIN_STAGES_MAX; i++) arr[i] = last;
+    return n;
+}
+/* png 입력: 첫 PNG의 크기로 페이로드 결정 */
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_NO_SIMD
+#include "stb_image.h"
+static long png_bytes_per_frame(const char *dir)
+{
+    char path[4096]; int w, h, c;
+    snprintf(path, sizeof path, "%s/image_02/data/0000000000.png", dir);
+    if (access(path, R_OK)) snprintf(path, sizeof path, "%s/data/0000000000.png", dir);
+    if (!stbi_info(path, &w, &h, &c)) { fprintf(stderr, "cannot read %s\n", path); return -1; }
+    return (long)w * h * 3;
+}
 
 static void die(const char *m) { fprintf(stderr, "chain_run: %s (%s)\n", m, strerror(errno)); exit(1); }
 
@@ -156,8 +183,8 @@ static void usage(void)
     fprintf(stderr,
         "usage: chain_run --out DIR [--label L] [--load N | --load-args \"...\"] [--rep N]\n"
         "                 [--frames N] [--period-ms N] [--work-us a,b,c] [--passes a,b,c]\n"
-        "                 [--chain-id N (0=등록 안 함)] [--lat-ns N]\n"
-        "                 [--input synthetic|kitti] [--kitti-dir DIR] [--buf-kb N] [--live]\n"
+        "                 [--chain-id N (0=등록 안 함)] [--lat-ns N] [--stages N (2..8)]\n"
+        "                 [--input synthetic|kitti|png] [--kitti-dir DIR] [--buf-kb N] [--live]\n"
         "                 [--prio none|nice:N|fifo:N]\n"
         "       chain_run --calibrate-only [--input ...] [--work-us a,b,c]   (passes만 출력)\n");
     exit(2);
@@ -175,8 +202,9 @@ int main(int argc, char **argv)
         else if (OPT("--rep")) g_rep = atol(v);
         else if (OPT("--frames")) g_frames = atol(v);
         else if (OPT("--period-ms")) g_period_ms = atol(v);
-        else if (OPT("--work-us")) sscanf(v, "%ld,%ld,%ld", &g_work_us[1], &g_work_us[2], &g_work_us[3]);
-        else if (OPT("--passes")) sscanf(v, "%ld,%ld,%ld", &g_passes[1], &g_passes[2], &g_passes[3]);
+        else if (OPT("--work-us")) parse_list(v, g_work_us);
+        else if (OPT("--passes")) parse_list(v, g_passes);
+        else if (OPT("--stages")) g_stages = atoi(v);
         else if (OPT("--chain-id")) g_chain_id = atol(v);
         else if (OPT("--lat-ns")) g_lat_ns = atol(v);
         else if (OPT("--input")) g_input = v;
@@ -191,8 +219,9 @@ int main(int argc, char **argv)
     if (!g_out && !g_calib_only) usage();
     if (apply_prio(g_prio, 1)) { fprintf(stderr, "bad --prio '%s' (none | nice:-20..19 | fifo:1..99)\n", g_prio); return 2; }
     if (strcmp(g_prio, "none") && geteuid() != 0) { fprintf(stderr, "--prio %s needs root (sudo)\n", g_prio); return 2; }
-    int kitti = !strcmp(g_input, "kitti");
-    if (kitti && !g_kitti) { fprintf(stderr, "--kitti-dir required\n"); return 2; }
+    if (g_stages < 2 || g_stages > CHAIN_STAGES_MAX) { fprintf(stderr, "--stages must be 2..%d\n", CHAIN_STAGES_MAX); return 2; }
+    int kitti = !strcmp(g_input, "kitti"), png = !strcmp(g_input, "png");
+    if ((kitti || png) && !g_kitti) { fprintf(stderr, "--kitti-dir required\n"); return 2; }
 
     /* 결과 폴더 */
     char cmd[4096];
@@ -208,20 +237,23 @@ skip_mkdir:;
 
     /* 페이로드 크기 */
     size_t payload = (size_t)g_buf_kb * 1024;
-    if (kitti) {
-        long b = kitti_bytes_per_frame(g_kitti);
-        if (b <= 0) { fprintf(stderr, "cannot read bytes_per_frame from %s/meta.txt\n", g_kitti); return 1; }
+    if (kitti || png) {
+        long b = kitti ? kitti_bytes_per_frame(g_kitti) : png_bytes_per_frame(g_kitti);
+        if (b <= 0) { fprintf(stderr, "cannot determine bytes_per_frame from %s\n", g_kitti); return 1; }
         payload = (size_t)b;
     }
     size_t slot_bytes = slot_bytes_for(payload);
-    size_t shm_total = slot_bytes * RING_SLOTS * (CHAIN_STAGES - 1);
+    size_t shm_total = slot_bytes * RING_SLOTS * (size_t)(g_stages - 1);
 
     /* 1) 연산량 보정: 배경 부하를 켜기 전에 */
-    for (int s = 1; s < CHAIN_STAGES; s++)
+    char passes_str[256] = "", work_str[256] = "";
+    for (int s = 1; s < g_stages; s++) {
         if (g_passes[s] < 0) g_passes[s] = calibrate(payload, g_work_us[s]);
-    fprintf(stderr, "chain_run: payload=%zu B, slot=%zu B, passes=%ld,%ld,%ld\n",
-            payload, slot_bytes, g_passes[1], g_passes[2], g_passes[3]);
-    if (g_calib_only) { printf("%ld,%ld,%ld\n", g_passes[1], g_passes[2], g_passes[3]); return 0; }
+        snprintf(passes_str + strlen(passes_str), sizeof passes_str - strlen(passes_str), "%s%ld", s > 1 ? "," : "", g_passes[s]);
+        snprintf(work_str + strlen(work_str), sizeof work_str - strlen(work_str), "%s%ld", s > 1 ? "," : "", g_work_us[s]);
+    }
+    fprintf(stderr, "chain_run: stages=%d payload=%zu B, slot=%zu B, passes=%s\n", g_stages, payload, slot_bytes, passes_str);
+    if (g_calib_only) { printf("%s\n", passes_str); return 0; }
 
     /* 2) chain_stats 초기화 시도 + 스냅샷 (패치 커널에서만 존재) */
     char path[4096];
@@ -259,22 +291,23 @@ skip_mkdir:;
     int shm = memfd_create("chain_ring", 0);
     if (shm < 0) die("memfd_create");
     if (ftruncate(shm, (off_t)shm_total)) die("ftruncate");
-    int p[CHAIN_STAGES - 1][2];
-    for (int i = 0; i < CHAIN_STAGES - 1; i++) if (pipe(p[i])) die("pipe");
+    int p[CHAIN_STAGES_MAX - 1][2];
+    for (int i = 0; i < g_stages - 1; i++) if (pipe(p[i])) die("pipe");
 
     uint64_t t_start = now_ns();
-    pid_t kids[CHAIN_STAGES];
-    for (int s = 0; s < CHAIN_STAGES; s++) {
+    pid_t kids[CHAIN_STAGES_MAX];
+    for (int s = 0; s < g_stages; s++) {
         kids[s] = fork();
         if (kids[s] < 0) die("fork");
         if (kids[s] == 0) {
             int in_fd = (s == 0) ? -1 : p[s - 1][0];
-            int out_fd = (s == CHAIN_STAGES - 1) ? -1 : p[s][1];
-            for (int i = 0; i < CHAIN_STAGES - 1; i++) {
+            int out_fd = (s == g_stages - 1) ? -1 : p[s][1];
+            for (int i = 0; i < g_stages - 1; i++) {
                 if (p[i][0] != in_fd) close(p[i][0]);
                 if (p[i][1] != out_fd) close(p[i][1]);
             }
-            char a_shm[16], a_in[16], a_out[16], a_pay[32], a_pass[32], a_work[32], a_fr[32], a_per[32], a_cid[32], a_lat[32], a_st[8];
+            char a_shm[16], a_in[16], a_out[16], a_pay[32], a_pass[32], a_work[32], a_fr[32], a_per[32], a_cid[32], a_lat[32], a_st[8], a_ns[16];
+            snprintf(a_ns, sizeof a_ns, "%d", g_stages);
             snprintf(a_shm, sizeof a_shm, "%d", shm);
             snprintf(a_in, sizeof a_in, "%d", in_fd);
             snprintf(a_out, sizeof a_out, "%d", out_fd);
@@ -287,7 +320,7 @@ skip_mkdir:;
             snprintf(a_lat, sizeof a_lat, "%ld", g_lat_ns);
             snprintf(a_st, sizeof a_st, "%d", s + 1);
             const char *av[40]; int k = 0;
-            av[k++] = stage_bin; av[k++] = "--role"; av[k++] = STAGE_ROLE[s];
+            av[k++] = stage_bin; av[k++] = "--role"; av[k++] = stage_role(s, g_stages); av[k++] = "--stages"; av[k++] = a_ns;
             av[k++] = "--chain-id"; av[k++] = a_cid; av[k++] = "--stage"; av[k++] = a_st;
             av[k++] = "--lat-ns"; av[k++] = a_lat; av[k++] = "--work-us"; av[k++] = a_work;
             av[k++] = "--passes"; av[k++] = a_pass; av[k++] = "--period-ms"; av[k++] = a_per;
@@ -295,24 +328,25 @@ skip_mkdir:;
             av[k++] = "--shm-fd"; av[k++] = a_shm; av[k++] = "--payload-bytes"; av[k++] = a_pay;
             if (in_fd >= 0) { av[k++] = "--in-fd"; av[k++] = a_in; }
             if (out_fd >= 0) { av[k++] = "--out-fd"; av[k++] = a_out; }
-            if (s == 0 && kitti) { av[k++] = "--input-dir"; av[k++] = g_kitti; }
-            if (s == CHAIN_STAGES - 1 && g_live) av[k++] = "--live";
+            if (s == 0 && (kitti || png)) { av[k++] = "--input-dir"; av[k++] = g_kitti; }
+            if (s == 0 && png) av[k++] = "--png";
+            if (s == g_stages - 1 && g_live) av[k++] = "--live";
             av[k] = NULL;
             if (apply_prio(g_prio, 0)) {
-                fprintf(stderr, "chain_run: --prio %s failed for %s: %s\n", g_prio, STAGE_ROLE[s], strerror(errno));
+                fprintf(stderr, "chain_run: --prio %s failed for %s: %s\n", g_prio, stage_role(s, g_stages), strerror(errno));
                 _exit(5);
             }
             execv(stage_bin, (char *const *)av);
             _exit(127);
         }
     }
-    for (int i = 0; i < CHAIN_STAGES - 1; i++) { close(p[i][0]); close(p[i][1]); }
+    for (int i = 0; i < g_stages - 1; i++) { close(p[i][0]); close(p[i][1]); }
     close(shm);
 
     int rc = 0;
-    for (int s = 0; s < CHAIN_STAGES; s++) {
+    for (int s = 0; s < g_stages; s++) {
         int st; waitpid(kids[s], &st, 0);
-        if (!WIFEXITED(st) || WEXITSTATUS(st)) { rc = 1; fprintf(stderr, "chain_run: stage %s exited abnormally (status %d)\n", STAGE_ROLE[s], st); }
+        if (!WIFEXITED(st) || WEXITSTATUS(st)) { rc = 1; fprintf(stderr, "chain_run: stage %s exited abnormally (status %d)\n", stage_role(s, g_stages), st); }
     }
     uint64_t t_end = now_ns();
 
@@ -367,10 +401,11 @@ skip_mkdir:;
     /* 추가 필드 */
     fprintf(m, "label=%s\n", g_label);
     fprintf(m, "load_args=%s\n", g_load_args ? g_load_args : (g_load ? "--cpu N" : "none"));
-    fprintf(m, "input=%s\n", kitti ? g_kitti : "synthetic");
+    fprintf(m, "input=%s\n", (kitti || png) ? g_kitti : "synthetic");
+    fprintf(m, "input_kind=%s\nstages=%d\n", g_input, g_stages);
     fprintf(m, "payload_bytes=%zu\nslot_bytes=%zu\n", payload, slot_bytes);
     fprintf(m, "frames=%ld\nperiod_ms=%ld\n", g_frames, g_period_ms);
-    fprintf(m, "work_us=%ld,%ld,%ld\npasses=%ld,%ld,%ld\n", g_work_us[1], g_work_us[2], g_work_us[3], g_passes[1], g_passes[2], g_passes[3]);
+    fprintf(m, "work_us=%s\npasses=%s\n", work_str, passes_str);
     fprintf(m, "chain_id=%ld\nlat_ns=%ld\n", g_chain_id, g_lat_ns);
     fprintf(m, "prio=%s\n", g_prio);
     fprintf(m, "autogroup=%s\n", autog);

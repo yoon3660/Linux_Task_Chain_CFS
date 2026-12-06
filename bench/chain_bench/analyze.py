@@ -49,6 +49,7 @@ def one_run(d, warmup):
                rep=int(meta.get("rep", 0)), kernel=meta.get("kernel"), policy=meta.get("policy"),
                chain_kernel=meta.get("chain_kernel", "?"), governor=meta.get("governor"),
                prio=meta.get("prio", "none"), chain_id=meta.get("chain_id"), lat_ns=meta.get("lat_ns"),
+               stages=meta.get("stages", "4"), input_kind=meta.get("input_kind", "?"),
                min_interval_ns=meta.get("min_interval_ns"), period_ms=meta.get("period_ms"),
                exit_ok=meta.get("exit_ok", "?"), frames=len(fr))
     e2e = ms(fr["e2e_ns"])

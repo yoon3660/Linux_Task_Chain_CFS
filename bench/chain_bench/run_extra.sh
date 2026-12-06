@@ -11,6 +11,8 @@
 #             p1_30_int10_lat10 크레딧 10 ms (간격 + 크레딧 크기 → 원인 3까지)
 #   cmp30   기존 방법 비교 30fps: nice -20 / SCHED_FIFO 50                               약 35분
 #   tune30v2  같은 체인 보호 수정(credit_skip_chain) 커널에서 tune30 재실행 → p1_30_int10_v2, p1_30_int10_lat10_v2
+#   stages    체인 단계 수 6·8 (10fps, N=12, 정책 0 vs 1) → p0_10_s6, p1_10_s6, p0_10_s8, p1_10_s8   약 1시간 40분
+#   realin    실제 입력 경로: KITTI PNG 디코딩 + 원본 촬영 시각 재생 (10fps, N=12, 정책 0 vs 1) → p0_10_png, p1_10_png   약 50분
 #
 # 환경 변수: ONLY="cmp10 regress tune30 cmp30" (일부만), OUT=results_main, REPS=5, FRAMES=3000, KITTI_DIR=
 # 체인 주기·연산량·크레딧 크기는 기존 본 측정(p1_10, p1_30)의 meta.txt에서 그대로 읽어 같은 조건을 맞춘다.
@@ -94,6 +96,20 @@ for s in $ONLY; do
       env "${s30[@]}" POLICY=1 MIN_INTERVAL_NS=10000000 ./run_matrix.sh p1_30_int10_v3
       step "30fps 재실험 v3: 간격 10ms, 크레딧 10ms"
       env "${s30[@]}" POLICY=1 MIN_INTERVAL_NS=10000000 LAT_NS=10000000 ./run_matrix.sh p1_30_int10_lat10_v3 ;;
+    stages)
+      for S in 6 8; do
+        for P in 0 1; do
+          step "단계 수 $S, 정책 $P (10fps N=12)"
+          env "${s10[@]}" POLICY=$P LOADS="12" STAGES=$S ./run_matrix.sh p${P}_10_s$S
+        done
+      done ;;
+    realin)
+      RAW=${KITTI_RAW:-$(dirname "$KITTI_DIR")/2011_09_26/2011_09_26_drive_0009_sync}
+      [ -s "$RAW/image_02/timestamps.txt" ] || { echo "KITTI 원본 폴더를 못 찾음: KITTI_RAW=... 로 지정 ($RAW)" >&2; exit 1; }
+      for P in 0 1; do
+        step "실제 입력 경로(PNG 디코딩 + 원본 시각), 정책 $P (N=12)"
+        env "${s10[@]}" POLICY=$P LOADS="12" INPUT=png KITTI_DIR="$RAW" ./run_matrix.sh p${P}_10_png
+      done ;;
     cmp30fresh)
       step "기존 방법 비교 30fps 다시 (12/3 결과는 숨은 부하로 오염 → 지우고 재측정)"
       rm -rf "$OUT/nice_30" "$OUT/fifo_30"
@@ -115,7 +131,9 @@ sudo -u "${SUDO_USER:-root}" python3 analyze.py "$OUT" > "$OUT/analyze_extra.log
 python3 - "$OUT/summary.csv" <<'EOF'
 import sys, pandas as pd
 s = pd.read_csv(sys.argv[1], dtype={"load": str})
-want = ["base10","p1_10","p1_10_v3","p3_10","nice_10","fifo_10","base30","p1_30","p1_30_int10_v3","p1_30_int10_lat10_v3","nice_30","fifo_30"]
+want = ["base10","p1_10","p1_10_v3","p3_10","nice_10","fifo_10","p1_10_lat2","p1_10_lat3","p1_10_lat6",
+        "p0_10_s6","p1_10_s6","p0_10_s8","p1_10_s8","p0_10_png","p1_10_png",
+        "base30","p1_30","p1_30_int10_v3","p1_30_int10_lat10_v3","nice_30","fifo_30"]
 s = s[s.label.isin(want) & s.load.isin(["12","18"])]
 s["_o"] = s.label.map({k:i for i,k in enumerate(want)})
 cols = ["label","load","reps","e2e_p50","e2e_p99","e2e_max","bg_cpu_s_per_s","bg_rd_ms_per_task","cs_credit_issued","cs_credit_preempt","cs_credit_skip_chain"]

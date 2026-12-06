@@ -33,13 +33,34 @@ static inline long sched_set_chain(pid_t pid, unsigned int chain_id,
 }
 
 /* ---- 체인 구성 ---- */
-#define CHAIN_STAGES   4          /* sensor, perception, planning, control */
+#define CHAIN_STAGES_MAX 8        /* 단계 수는 실행 시 --stages (2~8), 기본 4 */
+#define CHAIN_STAGES   4          /* 기본값: sensor, perception, planning, control */
 #define RING_SLOTS     8          /* 단계 사이 링마다 슬롯 8개 */
-#define SLOT_HDR_BYTES 256        /* 슬롯 앞의 헤더 영역 (캐시라인 4개) */
+#define SLOT_HDR_BYTES 512        /* 슬롯 앞의 헤더 영역 (단계 8개분 시각 + 여유) */
 
 enum { ST_SENSOR = 0, ST_PERC = 1, ST_PLAN = 2, ST_CTRL = 3 };
-static const char *const STAGE_ROLE[CHAIN_STAGES] = {"sensor", "perception", "planning", "control"};
-static const char *const STAGE_COMM[CHAIN_STAGES] = {"ch_sensor", "ch_perc", "ch_plan", "ch_ctrl"};
+
+/* 단계 s(0..n-1)의 이름. 4단계는 확정안 이름 그대로, 그 외는 sensor / stage2.. / control */
+static inline const char *stage_role(int s, int n)
+{
+    static const char *const four[4] = {"sensor", "perception", "planning", "control"};
+    static char buf[CHAIN_STAGES_MAX][24];
+    if (s == 0) return "sensor";
+    if (s == n - 1) return "control";
+    if (n == 4) return four[s];
+    snprintf(buf[s], sizeof buf[s], "stage%d", s + 1);
+    return buf[s];
+}
+static inline const char *stage_comm(int s, int n)
+{
+    static const char *const four[4] = {"ch_sensor", "ch_perc", "ch_plan", "ch_ctrl"};
+    static char buf[CHAIN_STAGES_MAX][24];
+    if (s == 0) return "ch_sensor";
+    if (s == n - 1) return "ch_ctrl";
+    if (n == 4) return four[s];
+    snprintf(buf[s], sizeof buf[s], "ch_stage%d", s + 1);
+    return buf[s];
+}
 
 /* 파이프로 보내는 토큰: 정확히 24바이트 (iface-v1 6.2) */
 struct chain_token {
@@ -55,10 +76,10 @@ struct slot_hdr {
     uint64_t frame;                    /* 생산자가 마지막에 씀. 소비자가 토큰과 대조 */
     uint64_t len;                      /* 페이로드 바이트 */
     uint64_t t_sensor_ns;              /* 센서가 프레임을 만든 시각 (e2e 시작점) */
-    uint64_t start_ns[CHAIN_STAGES];   /* 토큰 read()가 돌아온 직후 */
-    uint64_t end_ns[CHAIN_STAGES];     /* 다음 토큰 write() 직전 (control은 연산 직후) */
-    uint64_t rd_proc_ns[CHAIN_STAGES]; /* 처리 중 run_delay 증가분 (iface-v1 6.4의 rd_*) */
-    uint64_t rd_wake_ns[CHAIN_STAGES]; /* read() 대기 동안 run_delay 증가분 = 깨어난 뒤 런큐 대기 */
+    uint64_t start_ns[CHAIN_STAGES_MAX];   /* 토큰 read()가 돌아온 직후 (센서: 입력 읽기 시작) */
+    uint64_t end_ns[CHAIN_STAGES_MAX];     /* 다음 토큰 write() 직전 (control은 연산 직후) */
+    uint64_t rd_proc_ns[CHAIN_STAGES_MAX]; /* 처리 중 run_delay 증가분 (iface-v1 6.4의 rd_*) */
+    uint64_t rd_wake_ns[CHAIN_STAGES_MAX]; /* read() 대기 동안 run_delay 증가분 = 깨어난 뒤 런큐 대기 */
 };
 _Static_assert(sizeof(struct slot_hdr) <= SLOT_HDR_BYTES, "slot_hdr too large");
 
@@ -90,7 +111,7 @@ static inline size_t round_up(size_t x, size_t a) { return (x + a - 1) / a * a; 
 /* 슬롯 하나 = 헤더 256B + 페이로드, 4KB 단위로 올림 */
 static inline size_t slot_bytes_for(size_t payload) { return round_up(SLOT_HDR_BYTES + payload, 4096); }
 
-/* 링 r(0: sensor→perc, 1: perc→plan, 2: plan→ctrl)의 슬롯 s 시작 주소 */
+/* 링 r(0: sensor→다음, …, n-2: 마지막 앞→control)의 슬롯 s 시작 주소 */
 static inline uint8_t *slot_ptr(uint8_t *base, size_t slot_bytes, int ring, uint32_t slot)
 {
     return base + ((size_t)ring * RING_SLOTS + slot) * slot_bytes;

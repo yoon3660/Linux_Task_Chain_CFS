@@ -48,6 +48,9 @@ make && sudo -E ./run_extra.sh        # tmux 안에서. ONLY="regress" 처럼 �
 ```
 - `--prio nice:-20 | fifo:50`: 체인 4단계에만 우선순위를 준다 (stress-ng는 그대로). `run_matrix.sh`에서는 `PRIO=`, 체인 등록을 끄려면 `CHAIN_ID=0`
 - `MIN_INTERVAL_NS=`: 실행 동안만 `kernel.sched_chain_min_interval_ns`를 바꾸고 끝나면 되돌림
+- `STAGES=6`: 체인 단계 수 2~8 (중간 단계 이름 stage2..). frames.csv의 perc/plan/ctrl 열은 단계 1/2/마지막, 나머지 단계는 뒤에 `s3_*`… 로 붙음
+- `INPUT=png KITTI_DIR=<2011_09_26_drive_0009_sync>`: 센서가 매 프레임 PNG를 디스크에서 읽어 디코딩(stb_image)하고 원본 timestamps.txt대로 재생. e2e 시작점은 디코딩이 끝난 시각, 디코딩 시간은 `sensor_start_ns`로 남음
+- `ONLY="stages realin" ./run_extra.sh`: 단계 수 6·8, 실제 입력 경로 실험 (약 2시간 30분)
 - 기존 커널로 부팅했을 때 `sudo -E ./regress.sh`를 한 번 더 돌리면 같은 CSV에 vanilla가 추가됨
 
 ## 결과 폴더 `results/<label>/load<N>_rep<R>/`

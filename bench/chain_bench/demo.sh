@@ -23,7 +23,8 @@ UHOME=$(getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f6)
 KITTI_DIR=${KITTI_DIR:-/srv/chain/data/kitti/rgb_0009}
 [ -s "$KITTI_DIR/meta.txt" ] || KITTI_DIR=$UHOME/data/kitti/rgb_0009
 PF=results_main/passes_kitti_2000-1000-500.txt
-PASSES=$( [ -s "$PF" ] && cat "$PF" || echo 11,6,3 )
+[ -s "$PF" ] || { echo "연산량 보정 파일이 없음: $PF (본 측정과 같은 조건이어야 하므로 중단)" >&2; exit 1; }
+PASSES=$(cat "$PF")
 
 for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > "$g"; done
 sysctl -q -w kernel.sched_autogroup_enabled=0 2>/dev/null || true
@@ -60,7 +61,11 @@ for p in $PHASES; do
   fi
   i=$((i+1))
 done
-wait $RUN || true
+wait $RUN || { echo "chain_run이 비정상 종료 (위 출력 확인)"; exit 1; }
+grep -q '^exit_ok=1' "$OUT/meta.txt" || { echo "실행이 정상 종료되지 않음 (meta.txt exit_ok)"; exit 1; }
+nrows=$(($(wc -l < "$OUT/frames.csv") - 1))
+[ "$nrows" = "$FRAMES" ] || { echo "프레임 수 불일치: $nrows / $FRAMES"; exit 1; }
+echo "정상 종료, 프레임 $nrows개"
 echo "$marks" > "$OUT/marks.txt"
 cat /proc/sched_chain_stats > "$OUT/stats_end.txt"
 echo 0 > "$POL"

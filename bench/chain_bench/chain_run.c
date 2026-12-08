@@ -36,7 +36,7 @@ static long g_frames = 3000, g_period_ms = 100, g_chain_id = 1, g_lat_ns = 20000
 static long g_work_us[CHAIN_STAGES_MAX] = {0, 2000, 1000, 500, 500, 500, 500, 500};
 static long g_passes[CHAIN_STAGES_MAX] = {0, -1, -1, -1, -1, -1, -1, -1};
 static long g_buf_kb = 64;
-static int  g_live = 0, g_calib_only = 0, g_stages = CHAIN_STAGES;
+static int  g_live = 0, g_calib_only = 0, g_stages = CHAIN_STAGES, g_cv = 0, g_img_w = 0, g_img_h = 0;
 
 /* "a,b,c" → arr[1..]; 모자라면 마지막 값으로 채움. 돌려주는 값 = 읽은 개수 */
 static int parse_list(const char *v, long *arr)
@@ -60,6 +60,7 @@ static long png_bytes_per_frame(const char *dir)
     snprintf(path, sizeof path, "%s/image_02/data/0000000000.png", dir);
     if (access(path, R_OK)) snprintf(path, sizeof path, "%s/data/0000000000.png", dir);
     if (!stbi_info(path, &w, &h, &c)) { fprintf(stderr, "cannot read %s\n", path); return -1; }
+    g_img_w = w; g_img_h = h;
     return (long)w * h * 3;
 }
 
@@ -205,6 +206,7 @@ int main(int argc, char **argv)
         else if (OPT("--work-us")) parse_list(v, g_work_us);
         else if (OPT("--passes")) parse_list(v, g_passes);
         else if (OPT("--stages")) g_stages = atoi(v);
+        else if (!strcmp(a, "--cv")) g_cv = 1;       /* 실제 영상 전처리 단계 (chain_stage_cv). --input png 전용 */
         else if (OPT("--chain-id")) g_chain_id = atol(v);
         else if (OPT("--lat-ns")) g_lat_ns = atol(v);
         else if (OPT("--input")) g_input = v;
@@ -221,6 +223,7 @@ int main(int argc, char **argv)
     if (strcmp(g_prio, "none") && geteuid() != 0) { fprintf(stderr, "--prio %s needs root (sudo)\n", g_prio); return 2; }
     if (g_stages < 2 || g_stages > CHAIN_STAGES_MAX) { fprintf(stderr, "--stages must be 2..%d\n", CHAIN_STAGES_MAX); return 2; }
     int kitti = !strcmp(g_input, "kitti"), png = !strcmp(g_input, "png");
+    if (g_cv && (!png || g_stages != 4)) { fprintf(stderr, "--cv needs --input png and 4 stages\n"); return 2; }
     if ((kitti || png) && !g_kitti) { fprintf(stderr, "--kitti-dir required\n"); return 2; }
 
     /* 결과 폴더 */
@@ -233,7 +236,8 @@ skip_mkdir:;
     /* chain_stage 경로 = 이 실행 파일과 같은 폴더 */
     char self[PATH_MAX] = {0}, stage_bin[PATH_MAX + 32];
     if (readlink("/proc/self/exe", self, sizeof self - 1) < 0) die("readlink");
-    snprintf(stage_bin, sizeof stage_bin, "%s/chain_stage", dirname(self));
+    snprintf(stage_bin, sizeof stage_bin, "%s/%s", dirname(self), g_cv ? "chain_stage_cv" : "chain_stage");
+    if (access(stage_bin, X_OK)) { fprintf(stderr, "stage binary not found: %s (--cv: make CV=1)\n", stage_bin); return 1; }
 
     /* 페이로드 크기 */
     size_t payload = (size_t)g_buf_kb * 1024;
@@ -248,7 +252,8 @@ skip_mkdir:;
     /* 1) 연산량 보정: 배경 부하를 켜기 전에 */
     char passes_str[256] = "", work_str[256] = "";
     for (int s = 1; s < g_stages; s++) {
-        if (g_passes[s] < 0) g_passes[s] = calibrate(payload, g_work_us[s]);
+        if (g_cv) g_passes[s] = 0;                                   /* 실제 연산: 보정 없음 */
+        else if (g_passes[s] < 0) g_passes[s] = calibrate(payload, g_work_us[s]);
         snprintf(passes_str + strlen(passes_str), sizeof passes_str - strlen(passes_str), "%s%ld", s > 1 ? "," : "", g_passes[s]);
         snprintf(work_str + strlen(work_str), sizeof work_str - strlen(work_str), "%s%ld", s > 1 ? "," : "", g_work_us[s]);
     }
@@ -319,7 +324,7 @@ skip_mkdir:;
             snprintf(a_cid, sizeof a_cid, "%ld", g_chain_id);
             snprintf(a_lat, sizeof a_lat, "%ld", g_lat_ns);
             snprintf(a_st, sizeof a_st, "%d", s + 1);
-            const char *av[40]; int k = 0;
+            const char *av[64]; int k = 0;
             av[k++] = stage_bin; av[k++] = "--role"; av[k++] = stage_role(s, g_stages); av[k++] = "--stages"; av[k++] = a_ns;
             av[k++] = "--chain-id"; av[k++] = a_cid; av[k++] = "--stage"; av[k++] = a_st;
             av[k++] = "--lat-ns"; av[k++] = a_lat; av[k++] = "--work-us"; av[k++] = a_work;
@@ -330,6 +335,9 @@ skip_mkdir:;
             if (out_fd >= 0) { av[k++] = "--out-fd"; av[k++] = a_out; }
             if (s == 0 && (kitti || png)) { av[k++] = "--input-dir"; av[k++] = g_kitti; }
             if (s == 0 && png) av[k++] = "--png";
+            char a_w[16], a_h[16]; snprintf(a_w, sizeof a_w, "%d", g_img_w); snprintf(a_h, sizeof a_h, "%d", g_img_h);
+            if (g_cv) { av[k++] = "--cv"; av[k++] = "--img-w"; av[k++] = a_w; av[k++] = "--img-h"; av[k++] = a_h;
+                        if (s != g_stages - 1) { av[k++] = "--out"; av[k++] = g_out; } }   /* 결과 이미지 저장용 */
             if (s == g_stages - 1 && g_live) av[k++] = "--live";
             av[k] = NULL;
             if (apply_prio(g_prio, 0)) {
@@ -402,7 +410,7 @@ skip_mkdir:;
     fprintf(m, "label=%s\n", g_label);
     fprintf(m, "load_args=%s\n", g_load_args ? g_load_args : (g_load ? "--cpu N" : "none"));
     fprintf(m, "input=%s\n", (kitti || png) ? g_kitti : "synthetic");
-    fprintf(m, "input_kind=%s\nstages=%d\n", g_input, g_stages);
+    fprintf(m, "input_kind=%s\nstages=%d\ncv=%d\n", g_input, g_stages, g_cv);
     fprintf(m, "payload_bytes=%zu\nslot_bytes=%zu\n", payload, slot_bytes);
     fprintf(m, "frames=%ld\nperiod_ms=%ld\n", g_frames, g_period_ms);
     fprintf(m, "work_us=%s\npasses=%s\n", work_str, passes_str);

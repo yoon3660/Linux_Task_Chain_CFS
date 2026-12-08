@@ -33,6 +33,14 @@ static long   g_chain_id = 1, g_stage_arg = -1, g_lat_ns = 2000000;
 static long   g_work_us = 0, g_period_ms = 100, g_frames = 3000, g_passes = -1;
 static const char *g_out = NULL, *g_input_dir = NULL;
 static int    g_shm_fd = -1, g_in_fd = -1, g_out_fd = -1, g_live = 0, g_png = 0, g_stages = CHAIN_STAGES;
+static int    g_cv = 0, g_img_w = 0, g_img_h = 0;      /* --cv: 실제 영상 전처리 (cv_work.cpp, chain_stage_cv 빌드에서만) */
+#ifdef CHAIN_CV
+void cv_init(int w, int h, const char *save_dir);
+long cv_work(int stage, const uint8_t *in, uint8_t *out, uint64_t frame, long *checksum);
+#else
+static void cv_init(int w, int h, const char *d) { (void)w; (void)h; (void)d; fprintf(stderr, "--cv needs chain_stage_cv (make CV=1)\n"); exit(2); }
+static long cv_work(int s, const uint8_t *i, uint8_t *o, uint64_t f, long *c) { (void)s; (void)i; (void)o; (void)f; (void)c; return 0; }
+#endif
 static size_t g_payload = 64 * 1024;
 
 static void die(const char *msg)
@@ -129,7 +137,7 @@ static void decode_png_into(const char *path, uint8_t *dst, size_t expect)
 }
 
 /* control이 모으는 한 줄 */
-struct row { uint64_t frame, t_sensor, s[CHAIN_STAGES_MAX], e[CHAIN_STAGES_MAX], rdp[CHAIN_STAGES_MAX], rdw[CHAIN_STAGES_MAX], e2e; };
+struct row { uint64_t frame, t_sensor, s[CHAIN_STAGES_MAX], e[CHAIN_STAGES_MAX], rdp[CHAIN_STAGES_MAX], rdw[CHAIN_STAGES_MAX], e2e; long cv_n, cv_sum; };
 
 static void run_sensor(uint8_t *base, size_t slot_bytes)
 {
@@ -200,7 +208,9 @@ static void run_consumer(uint8_t *base, size_t slot_bytes)
 
         uint32_t oslot = (uint32_t)(tk.frame % RING_SLOTS);
         uint8_t *op = (out_ring >= 0) ? slot_ptr(base, slot_bytes, out_ring, oslot) : NULL;
-        chain_work(ip + SLOT_HDR_BYTES, op ? op + SLOT_HDR_BYTES : scratch, h.len, g_passes);
+        long cv_n = 0, cv_sum = 0;
+        if (g_cv) cv_n = cv_work(s, ip + SLOT_HDR_BYTES, op ? op + SLOT_HDR_BYTES : scratch, tk.frame, &cv_sum);
+        else chain_work(ip + SLOT_HDR_BYTES, op ? op + SLOT_HDR_BYTES : scratch, h.len, g_passes);
 
         /* 연산 도중 앞 단계가 같은 슬롯을 덮어썼는지 다시 확인 */
         if (((struct slot_hdr *)ip)->frame != tk.frame) { fprintf(stderr, "[%s] ring overrun during work\n", stage_role(s, g_stages)); exit(3); }
@@ -222,6 +232,7 @@ static void run_consumer(uint8_t *base, size_t slot_bytes)
             memcpy(w->s, h.start_ns, sizeof w->s); memcpy(w->e, h.end_ns, sizeof w->e);
             memcpy(w->rdp, h.rd_proc_ns, sizeof w->rdp); memcpy(w->rdw, h.rd_wake_ns, sizeof w->rdw);
             w->e2e = end - h.t_sensor_ns;
+            w->cv_n = cv_n; w->cv_sum = cv_sum;
             if (!g_live && nrows % 100 == 0)
                 fprintf(stderr, "[control] %ld/%ld frames\r", nrows, g_frames);
             if (g_live) {
@@ -245,6 +256,7 @@ static void run_consumer(uint8_t *base, size_t slot_bytes)
         fprintf(fp, "frame,t_sensor_ns,perc_start_ns,perc_end_ns,plan_start_ns,plan_end_ns,ctrl_start_ns,ctrl_end_ns,"
                     "e2e_ns,rd_perc_ns,rd_plan_ns,rd_ctrl_ns,sensor_end_ns,wk_perc_ns,wk_plan_ns,wk_ctrl_ns,sensor_start_ns");
         for (int k = 3; k < last; k++) fprintf(fp, ",s%d_start_ns,s%d_end_ns,rd_s%d_ns,wk_s%d_ns", k, k, k, k);
+        if (g_cv) fprintf(fp, ",cv_contours,cv_edge_pixels");
         fprintf(fp, "\n");
         for (long i = 0; i < nrows; i++) {
             struct row *w = &rows[i];
@@ -261,6 +273,7 @@ static void run_consumer(uint8_t *base, size_t slot_bytes)
             for (int k = 3; k < last; k++)
                 fprintf(fp, ",%llu,%llu,%llu,%llu", (unsigned long long)w->s[k], (unsigned long long)w->e[k],
                         (unsigned long long)w->rdp[k], (unsigned long long)w->rdw[k]);
+            if (g_cv) fprintf(fp, ",%ld,%ld", w->cv_n, w->cv_sum);
             fprintf(fp, "\n");
         }
         fclose(fp);
@@ -304,6 +317,9 @@ int main(int argc, char **argv)
         else if (OPT("--payload-bytes")) g_payload = (size_t)atoll(v);
         else if (!strcmp(a, "--live"))   g_live = 1;
         else if (!strcmp(a, "--png"))    g_png = 1;
+        else if (!strcmp(a, "--cv"))     g_cv = 1;
+        else if (OPT("--img-w"))         g_img_w = atoi(v);
+        else if (OPT("--img-h"))         g_img_h = atoi(v);
         else usage();
 #undef OPT
     }
@@ -313,6 +329,10 @@ int main(int argc, char **argv)
     if (g_role > ST_SENSOR && g_in_fd < 0) usage();
     if (g_role < g_stages - 1 && g_out_fd < 0) usage();
     if (g_role == g_stages - 1 && !g_out) usage();
+    if (g_cv) {
+        if (g_stages != 4 || g_img_w <= 0 || g_img_h <= 0) { fprintf(stderr, "--cv needs --stages 4 and --img-w/--img-h\n"); exit(2); }
+        if (g_role > 0) cv_init(g_img_w, g_img_h, g_out);
+    }
     if (g_png && !g_input_dir) usage();
 
     prctl(PR_SET_NAME, stage_comm(g_role, g_stages), 0, 0, 0);    /* ftrace·perf에서 단계 이름으로 보이게 */
